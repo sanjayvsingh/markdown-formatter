@@ -21,6 +21,11 @@
 
   applyTheme(savedTheme());
 
+  // Another site could put this page in an invisible frame and trick people into
+  // clicking it. The servers' headers block that, but GitHub Pages can't send
+  // them, so styles.css hides everything when this is set.
+  if (window.top !== window.self) root.setAttribute("data-framed", "");
+
   function initControls() {
     var current = savedTheme() || "system";
     Array.prototype.forEach.call(document.querySelectorAll('input[name="theme"]'), function (radio) {

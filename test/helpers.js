@@ -8,7 +8,8 @@ const { JSDOM } = require("jsdom");
 const APP_DIR = path.join(__dirname, "..");
 const SCRIPTS = ["theme.js", "marked.min.js", "purify.min.js", "docx.js", "app.js"];
 
-// Options: input (Markdown), settings (partial settings object), theme
+// Options: input (Markdown), windowInput (text this window itself had before a
+// reload), settings (partial settings object), theme
 // ("light"/"dark" saved choice).
 async function loadApp(opts = {}) {
   // Scripts are run by hand below, so strip the tags that would fetch them.
@@ -19,6 +20,7 @@ async function loadApp(opts = {}) {
 
   if (opts.settings) w.localStorage.setItem("mdformatter.settings.v1", JSON.stringify(opts.settings));
   if (opts.input !== undefined) w.localStorage.setItem("mdformatter.input.v1", opts.input);
+  if (opts.windowInput !== undefined) w.sessionStorage.setItem("mdformatter.input.v1", opts.windowInput);
   if (opts.theme) w.localStorage.setItem("mdformatter.theme.v1", opts.theme);
 
   // jsdom has no layout, so no innerText; textContent is close enough here.
@@ -30,6 +32,7 @@ async function loadApp(opts = {}) {
   const clipboard = { html: null, text: null, denyRead: false };
   w.ClipboardItem = class { constructor(data) { this.data = data; } };
   Object.defineProperty(w.navigator, "clipboard", {
+    configurable: true,
     value: {
       async write(items) {
         clipboard.html = await items[0].data["text/html"].text();

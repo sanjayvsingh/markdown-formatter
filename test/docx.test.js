@@ -89,6 +89,66 @@ describe("Word export", () => {
       /<w:num w:numId="3"><w:abstractNumId w:val="1"\/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"\/>/);
   });
 
+  // Each paragraph as "numId:level text" (or just its text), in order.
+  function paragraphs(doc) {
+    return doc.match(/<w:p>.*?<\/w:p>/g).map((p) => {
+      const num = p.match(/<w:ilvl w:val="(\d)"\/><w:numId w:val="(\d+)"/);
+      const text = [...p.matchAll(/<w:t [^>]*>([^<]*)/g)].map((m) => m[1]).join("");
+      return (num ? num[2] + ":" + num[1] + " " : "") + text;
+    });
+  }
+
+  test("empty items and items that start with a list keep their numbers", async () => {
+    let doc = (await wordFor("1. one\n2.\n3. three")).files["word/document.xml"];
+    assert.deepEqual(paragraphs(doc), ["1:0 one", "1:0 ", "1:0 three"]);
+    doc = (await wordFor("1. - a\n   - b\n2. two")).files["word/document.xml"];
+    assert.deepEqual(paragraphs(doc), ["1:0 ", "2:1 a", "2:1 b", "1:0 two"]);
+  });
+
+  test("keeps paragraphs apart inside layout tags and inline wrappers", async () => {
+    for (const tag of ["center", "article", "header", "main", "font"]) {
+      const doc = (await wordFor(`<div><${tag}><h2>T</h2><p>para</p></${tag}></div>`)).files["word/document.xml"];
+      assert.deepEqual(paragraphs(doc), ["T", "para"], tag);
+      assert.match(doc, /<w:pStyle w:val="Heading2"\/>.*T</, tag);
+    }
+  });
+
+  test("merged table cells stay in their columns", async () => {
+    const { files, window } = await wordFor(
+      '<table><tr><th colspan="2">wide</th><th>x</th></tr>' +
+      '<tr><td rowspan="2">a</td><td>b</td><td>c</td></tr><tr><td>d</td></tr></table>');
+    const doc = files["word/document.xml"];
+    parseXml(window, doc, "document.xml");
+    assert.equal(doc.match(/<w:gridCol /g).length, 3);
+    const rows = doc.match(/<w:tr>.*?<\/w:tr>/g).map((r) => r.match(/<w:tc>.*?<\/w:tc>/g).map((c) =>
+      (/gridSpan w:val="2"/.test(c) ? "[2]" : "") + (/vMerge w:val/.test(c) ? "[start]" : /vMerge/.test(c) ? "[merged]" : "") +
+      ((c.match(/<w:t [^>]*>([^<]*)/) || [])[1] || "")));
+    assert.deepEqual(rows, [["[2]wide", "x"], ["[start]a", "b", "c"], ["[merged]", "d", ""]]);
+  });
+
+  test("a span wider than the table adds no empty columns", async () => {
+    for (const [html, cols, cells] of [
+      ['<tr><th colspan="100">T</th></tr><tr><td>a</td><td>b</td></tr>', 2, 3],
+      ['<tr><td colspan="100" rowspan="2">a</td></tr><tr><td>b</td></tr>', 2, 4],
+      ['<tr><td colspan="9999" rowspan="9999">a</td><td>x</td></tr><tr><td>b</td></tr>', 2, 4]
+    ]) {
+      const { files, window } = await wordFor("<table>" + html + "</table>");
+      const doc = files["word/document.xml"];
+      parseXml(window, doc, "document.xml");
+      assert.equal(doc.match(/<w:gridCol /g).length, cols, html);
+      assert.equal(doc.match(/<w:tc>/g).length, cells, html);
+    }
+  });
+
+  test("inline tags wrapped around whole blocks keep their formatting", async () => {
+    let doc = (await wordFor("<del>\n\nold para\n\n- item\n\n</del>")).files["word/document.xml"];
+    assert.match(doc, /<w:strike\/><\/w:rPr><w:t [^>]*>old para/);
+    assert.match(doc, /<w:strike\/><\/w:rPr><w:t [^>]*>item/);
+    doc = (await wordFor("<div><b><i><p>x</p><table><tr><td>y</td></tr></table></i></b></div>")).files["word/document.xml"];
+    assert.match(doc, /<w:b\/><w:i\/><\/w:rPr><w:t [^>]*>x/);
+    assert.match(doc, /<w:b\/><w:i\/><\/w:rPr><w:t [^>]*>y/);
+  });
+
   test("styles carry the chosen fonts, sizes and colours", async () => {
     const { files } = await wordFor("# T", {
       headingFont: "Georgia", headingSize: 30, bodyFont: "Verdana", bodySize: 18,
@@ -98,6 +158,11 @@ describe("Word export", () => {
     assert.match(styles, /<w:rPrDefault><w:rPr><w:rFonts w:ascii="Verdana"[^>]*\/><w:sz w:val="27"\/>/);
     assert.match(styles, /w:styleId="Heading1">.*?<w:rFonts w:ascii="Georgia"[^>]*\/><w:b\/><w:bCs\/><w:color w:val="AA0000"\/><w:sz w:val="45"\/>/);
     assert.match(styles, /w:styleId="InlineCode">.*?<w:rFonts w:ascii="Consolas"/);
+  });
+
+  test("uses the first name of a typed font list", async () => {
+    const styles = (await wordFor("x", { bodyFont: "'Exo 2', Arial" })).files["word/styles.xml"];
+    assert.match(styles, /<w:rPrDefault><w:rPr><w:rFonts w:ascii="Exo 2" /);
   });
 
   test("Auto colours are left out of the styles", async () => {

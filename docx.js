@@ -14,7 +14,7 @@
   var LIST_INDENT = 360, QUOTE_INDENT = 300;
   var QUOTE_BORDER = '<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="CCCCCC"/></w:pBdr>';
   var BULLETS = ["•", "◦", "▪"];
-  var BLOCK = /^(P|H[1-6]|UL|OL|LI|BLOCKQUOTE|PRE|TABLE|HR|DIV|DETAILS|SUMMARY|DL|DT|DD|FIGURE|SECTION)$/;
+  var BLOCK = /^(P|H[1-6]|UL|OL|LI|BLOCKQUOTE|PRE|TABLE|HR|DIV|DETAILS|SUMMARY|DL|DT|DD|FIGURE|FIGCAPTION|SECTION|ARTICLE|ASIDE|HEADER|FOOTER|MAIN|NAV|HGROUP|ADDRESS|CENTER|FORM|FIELDSET|LEGEND|MENU|DIR)$/;
 
   // ---- Minimal zip writer (stored entries, no compression) ----
   var CRC_TABLE = (function () {
@@ -95,7 +95,8 @@
   function twips(px) { return Math.round(px * 15); }         // px -> pt -> twips
 
   function fonts(name) {
-    var n = esc(name);
+    // Word takes a single name, so use the first of a typed list.
+    var n = esc(name.split(",")[0].replace(/["']/g, "").trim());
     return '<w:rFonts w:ascii="' + n + '" w:hAnsi="' + n + '" w:cs="' + n + '"/>';
   }
   function size(px) {
@@ -210,6 +211,21 @@
       return Array.prototype.map.call(nodes, function (n) { return inline(n, fmt); }).join("");
     }
 
+    // The formatting inside a tag, given the formatting around it.
+    function tagFmt(tag, fmt) {
+      switch (tag) {
+        case "STRONG": case "B": return extend(fmt, { b: true });
+        case "EM": case "I": return extend(fmt, { i: true });
+        case "DEL": case "S": case "STRIKE": return extend(fmt, { strike: true });
+        case "U": case "INS": return extend(fmt, { u: true });
+        case "MARK": return extend(fmt, { mark: true });
+        case "SUP": return extend(fmt, { vert: "superscript" });
+        case "SUB": return extend(fmt, { vert: "subscript" });
+        case "CODE": case "KBD": case "SAMP": return extend(fmt, { code: true });
+        default: return fmt;
+      }
+    }
+
     function inline(n, fmt) {
       if (n.nodeType === 3) return run(n.nodeValue.replace(/\s+/g, " "), fmt);
       if (n.nodeType !== 1) return "";
@@ -218,27 +234,20 @@
         case "IMG": return n.getAttribute("alt") ? run("[" + n.getAttribute("alt") + "]", fmt) : "";
         case "INPUT":
           return n.getAttribute("type") === "checkbox" ? run(n.hasAttribute("checked") ? "☑ " : "☐ ", fmt) : "";
-        case "STRONG": case "B": return runs(n.childNodes, extend(fmt, { b: true }));
-        case "EM": case "I": return runs(n.childNodes, extend(fmt, { i: true }));
-        case "DEL": case "S": case "STRIKE": return runs(n.childNodes, extend(fmt, { strike: true }));
-        case "U": case "INS": return runs(n.childNodes, extend(fmt, { u: true }));
-        case "MARK": return runs(n.childNodes, extend(fmt, { mark: true }));
-        case "SUP": return runs(n.childNodes, extend(fmt, { vert: "superscript" }));
-        case "SUB": return runs(n.childNodes, extend(fmt, { vert: "subscript" }));
-        case "CODE": case "KBD": case "SAMP": return runs(n.childNodes, extend(fmt, { code: true }));
         case "A":
           var href = n.getAttribute("href") || "";
           var inner = runs(n.childNodes, extend(fmt, { link: true }));
           // In-page anchors and other schemes have nowhere to go in Word.
           if (!/^(https?:|mailto:)/i.test(href)) return inner;
           return '<w:hyperlink r:id="rIdLink' + links.push(href) + '" w:history="1">' + inner + '</w:hyperlink>';
-        default: return runs(n.childNodes, fmt);
+        default: return runs(n.childNodes, tagFmt(n.tagName, fmt));
       }
     }
 
     // ctx: quote = blockquote depth, level = list depth (-1 outside lists),
     // item = the list item whose number the next paragraph should carry,
-    // cell = { jc, bold } inside a table cell.
+    // cell = { jc, bold } inside a table cell, fmt = formatting from inline tags
+    // wrapped around whole blocks.
     function para(ctx, style, content) {
       var pPr = "";
       if (style) pPr += '<w:pStyle w:val="' + style + '"/>';
@@ -255,7 +264,20 @@
       return '<w:p>' + (pPr ? '<w:pPr>' + pPr + '</w:pPr>' : "") + content + '</w:p>';
     }
 
-    function baseFmt(ctx) { return ctx.cell && ctx.cell.bold ? { b: true } : {}; }
+    // An empty paragraph for a list item's number when something that can't carry
+    // it comes first, so the items after it keep their numbers.
+    function pendingNumber(ctx) {
+      return ctx.item && !ctx.item.used ? [para(ctx, null, "")] : [];
+    }
+
+    // Raw HTML can wrap blocks in inline tags. Links are left inline, since a
+    // Word hyperlink can't hold paragraphs.
+    function isBlock(n) {
+      return BLOCK.test(n.tagName) || (n.tagName !== "A" &&
+        Array.prototype.some.call(n.children, isBlock));
+    }
+
+    function baseFmt(ctx) { return extend(ctx.fmt, ctx.cell && ctx.cell.bold ? { b: true } : {}); }
 
     // Converts a container's children into paragraphs and tables. Loose inline
     // content between block elements (e.g. a tight list item's text) becomes
@@ -270,7 +292,7 @@
         pending = [];
       }
       Array.prototype.forEach.call(parent.childNodes, function (n) {
-        if (n.nodeType === 1 && BLOCK.test(n.tagName)) {
+        if (n.nodeType === 1 && isBlock(n)) {
           flush();
           out.push.apply(out, block(n, ctx));
         } else if (n.nodeType === 1 || n.nodeType === 3) {
@@ -285,12 +307,12 @@
       var tag = el.tagName;
       if (/^H[1-6]$/.test(tag)) return [para(ctx, "Heading" + tag.charAt(1), runs(el.childNodes, baseFmt(ctx)))];
       if (tag === "P") return [para(ctx, null, runs(el.childNodes, baseFmt(ctx)))];
-      if (tag === "PRE") return [para(ctx, "CodeBlock", '<w:r>' + textXml(el.textContent.replace(/\n$/, "")) + '</w:r>')];
+      if (tag === "PRE") return [para(ctx, "CodeBlock", run(el.textContent.replace(/\n$/, ""), ctx.fmt || {}))];
       if (tag === "HR") return [para(ctx, "HorizontalRule", "")];
       if (tag === "BLOCKQUOTE") return blocks(el, extend(ctx, { quote: ctx.quote + 1 }));
-      if (tag === "UL" || tag === "OL") return list(el, ctx);
-      if (tag === "TABLE") return table(el);
-      return blocks(el, ctx);
+      if (tag === "UL" || tag === "OL") return pendingNumber(ctx).concat(list(el, ctx));
+      if (tag === "TABLE") return pendingNumber(ctx).concat(table(el, ctx));
+      return blocks(el, extend(ctx, { fmt: tagFmt(tag, ctx.fmt || {}) }));
     }
 
     function list(el, ctx) {
@@ -300,32 +322,86 @@
       var numId = lists.push({ ordered: ordered, level: level, start: isNaN(start) ? 1 : start });
       var out = [];
       Array.prototype.forEach.call(el.children, function (li) {
-        out.push.apply(out, blocks(li, extend(ctx, { level: level, item: { numId: numId, used: false } })));
+        var liCtx = extend(ctx, { level: level, item: { numId: numId, used: false } });
+        out.push.apply(out, blocks(li, liCtx));
+        out.push.apply(out, pendingNumber(liCtx));
       });
       return out;
     }
 
-    function table(el) {
+    // Places each cell on the table's grid. A merged cell fills several slots,
+    // all pointing at the same entry: { cell, col, row, colspan, rowspan }.
+    var MAX_COLSPAN = 1000; // as in HTML
+    function tableGrid(rows) {
+      var grid = rows.map(function () { return []; });
+      rows.forEach(function (row, r) {
+        // A rowspan can't reach past its own thead, tbody or tfoot; 0 means all of it.
+        var rowsLeft = 1;
+        while (rows[r + rowsLeft] && rows[r + rowsLeft].parentElement === row.parentElement) rowsLeft++;
+        var col = 0;
+        Array.prototype.forEach.call(row.cells, function (cell) {
+          while (grid[r][col]) col++;
+          var wantCols = Math.min(parseInt(cell.getAttribute("colspan"), 10) || 1, MAX_COLSPAN);
+          var wantRows = parseInt(cell.getAttribute("rowspan"), 10);
+          if (wantRows === 0) wantRows = rowsLeft;
+          var colspan = 1;
+          while (colspan < wantCols && !grid[r][col + colspan]) colspan++;
+          var rowspan = Math.max(1, Math.min(wantRows || 1, rowsLeft));
+          var entry = { cell: cell, col: col, row: r, colspan: colspan, rowspan: rowspan };
+          for (var y = 0; y < rowspan; y++) {
+            for (var x = 0; x < colspan; x++) grid[r + y][col + x] = entry;
+          }
+          col += colspan;
+        });
+      });
+
+      // Keep only the columns some cell starts in. The rest exist only because a
+      // span overshoots (colspan="100" for a full-width row), and Word would give
+      // each one real width.
+      var starts = [];
+      grid.forEach(function (row, r) {
+        row.forEach(function (entry, col) { if (entry.row === r && entry.col === col) starts[col] = true; });
+      });
+      var cols = Object.keys(starts).map(Number);
+      return grid.map(function (row) {
+        var out = cols.map(function (col) { return row[col]; });
+        out.forEach(function (entry) {
+          if (entry) entry.wordSpan = cols.filter(function (c) { return c >= entry.col && c < entry.col + entry.colspan; }).length;
+        });
+        return out;
+      });
+    }
+
+    function table(el, ctx) {
       var rows = Array.prototype.slice.call(el.rows);
-      var cols = rows.reduce(function (m, r) { return Math.max(m, r.cells.length); }, 0);
+      var slots = tableGrid(rows);
+      var cols = slots.reduce(function (m, r) { return Math.max(m, r.length); }, 0);
       if (!cols) return [];
       var grid = "";
       for (var i = 0; i < cols; i++) grid += '<w:gridCol w:w="' + Math.floor(9360 / cols) + '"/>';
 
-      var body = rows.map(function (row) {
+      var body = rows.map(function (row, r) {
         var isHead = row.parentElement && row.parentElement.tagName === "THEAD";
-        var cells = Array.prototype.map.call(row.cells, function (cell) {
-          var align = (cell.getAttribute("align") || cell.style.textAlign || "").toLowerCase();
-          var jc = { center: "center", right: "right" }[align];
-          var isTh = cell.tagName === "TH";
-          var content = blocks(cell, { quote: 0, level: -1, item: null, cell: { jc: jc, bold: isTh } }).join("");
-          return '<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>' +
-            (isTh ? '<w:shd w:val="clear" w:color="auto" w:fill="F5F5F5"/>' : "") +
-            '</w:tcPr>' + (content || "<w:p/>") + '</w:tc>';
-        });
-        while (cells.length < cols) cells.push('<w:tc><w:p/></w:tc>');
+        var cells = [];
+        for (var c = 0; c < cols; c += slots[r][c] ? slots[r][c].wordSpan : 1) {
+          cells.push(slots[r][c] ? cellXml(slots[r][c], r) : '<w:tc><w:p/></w:tc>');
+        }
         return '<w:tr>' + (isHead ? '<w:trPr><w:tblHeader/></w:trPr>' : "") + cells.join("") + '</w:tr>';
       }).join("");
+
+      function cellXml(entry, r) {
+        var cell = entry.cell, isFirst = entry.row === r;
+        var align = (cell.getAttribute("align") || cell.style.textAlign || "").toLowerCase();
+        var jc = { center: "center", right: "right" }[align];
+        var isTh = cell.tagName === "TH";
+        // Word repeats a vertically merged cell, empty, in each row it covers.
+        var content = isFirst && blocks(cell, { quote: 0, level: -1, item: null, fmt: ctx.fmt, cell: { jc: jc, bold: isTh } }).join("");
+        return '<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>' +
+          (entry.wordSpan > 1 ? '<w:gridSpan w:val="' + entry.wordSpan + '"/>' : "") +
+          (entry.rowspan > 1 ? (isFirst ? '<w:vMerge w:val="restart"/>' : '<w:vMerge/>') : "") +
+          (isTh ? '<w:shd w:val="clear" w:color="auto" w:fill="F5F5F5"/>' : "") +
+          '</w:tcPr>' + (content || "<w:p/>") + '</w:tc>';
+      }
 
       // The empty paragraph after keeps adjacent tables from merging in Word.
       return ['<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr>' +

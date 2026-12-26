@@ -92,6 +92,95 @@ describe("copying", () => {
     assert.equal(out.querySelector("sup").style.fontSize, "");
   });
 
+  // Copies as rich text and returns the result parsed, for checking inline styles.
+  async function richCopy(input, settings) {
+    const { $, clipboard, document } = await loadApp({ input, settings });
+    $("btnCopyRich").click();
+    await tick();
+    const out = document.createElement("div");
+    out.innerHTML = clipboard.html;
+    return out;
+  }
+
+  test("a code block gets one border, on the block and not the code inside it", async () => {
+    const out = await richCopy("```\nx\n```\n\nand `y`", { monoBg: "#eeeeee", monoBgAuto: false });
+    assert.match(out.querySelector("pre").style.border, /1px solid/);
+    const inner = out.querySelector("pre code").style;
+    assert.equal(inner.border, "");
+    assert.equal(inner.backgroundColor, "");
+    assert.match(inner.fontFamily, /Consolas/);
+    assert.match(out.querySelector("p code").style.border, /1px solid/);
+  });
+
+  test("tables and quotes keep their borders and padding", async () => {
+    const out = await richCopy("| a |\n|---|\n| b |\n\n> quote");
+    assert.equal(out.querySelector("table").style.borderCollapse, "collapse");
+    for (const sel of ["th", "td"]) {
+      const s = out.querySelector(sel).style;
+      assert.equal(s.borderTopWidth + " " + s.borderLeftStyle, "1px solid");
+      assert.equal(out.querySelector(sel).style.padding, "6px 10px");
+    }
+    assert.match(out.querySelector("th").style.backgroundColor, /rgba\(127, 127, 127/);
+    assert.match(out.querySelector("blockquote").style.borderLeft, /3px solid/);
+    assert.equal(out.querySelector("blockquote").style.paddingLeft, "1em");
+  });
+
+  test("table styles set in the document's own HTML are kept", async () => {
+    const out = await richCopy('<table><tr><th style="background-color:#003366;padding:1px">a</th></tr></table>');
+    assert.equal(out.querySelector("th").style.backgroundColor, "rgb(0, 51, 102)");
+    assert.equal(out.querySelector("th").style.padding, "1px");
+  });
+
+  test("table styles the document sets for one side only are kept, and the rest filled in", async () => {
+    const out = await richCopy(
+      '<table align="center" style="margin-left:auto;margin-right:auto"><tr><th bgcolor="#003366">h</th></tr>' +
+      '<tr><td style="border-bottom:3px solid red;padding-left:40px">a</td><td style="border:none">b</td></tr></table>');
+    const table = out.querySelector("table").style;
+    assert.equal(table.marginLeft, "auto");
+    assert.equal(table.marginTop, "1em");
+    const [a, b] = [...out.querySelectorAll("td")].map((td) => td.style);
+    assert.equal(a.borderBottomWidth + " " + a.borderBottomColor, "3px red");
+    assert.equal(a.borderTopWidth + " " + a.borderTopStyle, "1px solid");
+    assert.equal(a.paddingLeft + " " + a.paddingTop, "40px 6px");
+    assert.notEqual(b.borderTopStyle, "solid");
+    assert.equal(out.querySelector("th").style.backgroundColor, "");
+  });
+
+  test("custom font names survive, and every font has a generic fallback", async () => {
+    const out = await richCopy("# T\n\nbody `code`", { bodyFont: "Source Sans 3", headingFont: "Georgia" });
+    assert.match(out.querySelector("p").style.fontFamily, /^"Source Sans 3", sans-serif$/);
+    assert.match(out.querySelector("h1").style.fontFamily, /^"?Georgia"?, serif$/);
+    assert.match(out.querySelector("code").style.fontFamily, /^"?Consolas"?, "?Menlo"?, monospace$/);
+  });
+
+  test("a typed font list is kept as a list", async () => {
+    const out = await richCopy("body", { bodyFont: "Exo 2, 'Arial', serif" });
+    assert.match(out.querySelector("p").style.fontFamily, /^"Exo 2", "?Arial"?, serif, sans-serif$/);
+  });
+
+  test("Copy Rich Text's plain version keeps line breaks", async () => {
+    const { $, clipboard } = await loadApp({ input: "Roses  \nViolets" });
+    // jsdom has no innerText of its own, so stage what a browser would return.
+    Object.defineProperty($("preview"), "innerText", { value: "Roses\nViolets" });
+    $("btnCopyRich").click();
+    await tick();
+    assert.equal(clipboard.text, "Roses\nViolets");
+  });
+
+  test("Copy HTML Source works without the Clipboard API", async () => {
+    let copied = null;
+    const { $ } = await loadApp({ input: "# T", before: (w) => {
+      Object.defineProperty(w.navigator, "clipboard", { value: undefined });
+      w.document.execCommand = (cmd) => {
+        if (cmd === "copy") copied = w.document.body.lastElementChild.value;
+        return cmd === "copy";
+      };
+    } });
+    $("btnCopySource").click();
+    assert.match(copied, /^<!doctype html>/);
+    assert.match($("copyStatus").textContent, /Copied HTML source/);
+  });
+
   test("Copy Unformatted copies text without Markdown syntax", async () => {
     const { $, clipboard } = await loadApp({ input: "# Title\n\nSome **bold** text" });
     $("btnCopyUnformatted").click();
@@ -106,6 +195,15 @@ describe("copying", () => {
     await tick();
     assert.match(clipboard.text, /^<!doctype html>/);
     assert.match(clipboard.text, /<title>Fish &amp; Chips &quot;Deluxe&quot;<\/title>/);
+  });
+
+  test("the copy buttons keep their full names when the visible labels are shortened", async () => {
+    const { $ } = await loadApp({ input: "x" });
+    for (const [id, name] of [["btnCopyRich", "Copy Rich Text"], ["btnCopyUnformatted", "Copy Unformatted"],
+                              ["btnCopySource", "Copy HTML Source"]]) {
+      assert.equal($(id).textContent, name);
+      assert.equal($(id).getAttribute("aria-label"), name);
+    }
   });
 
   test("the Markdown input's copy button copies the raw source", async () => {
@@ -312,6 +410,19 @@ describe("Clean up", () => {
     assert.equal(await cleanUp("1. one\n  2. two\n  3. three"), "1. one\n2. two\n3. three");
   });
 
+  test("keeps a paragraph under its item after a nested list", async () => {
+    const md = "- a\n\n  para\n\n- b\n  - c\n\n    deep para\n\n  back\n\nAfter.";
+    assert.equal(await cleanUp(md), md);
+    assert.equal(await cleanUp(md.replace(/^(?=.)/gm, "  ")), md);
+  });
+
+  test("keeps nested items apart when blank lines separate them", async () => {
+    const md = "- b\n\n  - c\n\n  - d\n\n    ```\n- not an item\n    ```\n\n  back";
+    const spaced = "- b\n\n  - c\n\n  - d\n\n  back";
+    assert.equal(await cleanUp(spaced), spaced);
+    assert.match(await cleanUp(md), /\n {2}- c\n\n {2}- d\n/);
+  });
+
   test("trims blank lines and whitespace from the start and end", async () => {
     assert.equal(await cleanUp("\n\n  \nText here.\n\n  \n"), "Text here.");
   });
@@ -397,6 +508,46 @@ describe("settings", () => {
 
     const second = await loadApp({ input: "x", settings: JSON.parse(saved) });
     assert.equal(second.$("bodySize").value, "21");
+  });
+
+  test("sizes outside the allowed range are brought back into it", async () => {
+    const { $, window } = await loadApp({ input: "x" });
+    const type = (id, value) => {
+      $(id).value = value;
+      $(id).dispatchEvent(new window.Event("input"));
+      $(id).dispatchEvent(new window.Event("change"));
+    };
+    const saved = () => JSON.parse(window.localStorage.getItem("mdformatter.settings.v1"));
+    type("bodySize", "-5");
+    assert.equal(saved().bodySize, 8);
+    assert.equal($("bodySize").value, "8");
+    type("headingSize", "5000");
+    assert.equal(saved().headingSize, 96);
+    type("monoSize", "");
+    assert.equal(saved().monoSize, 14);
+
+    const reloaded = await loadApp({ input: "x", settings: { bodySize: -5 } });
+    assert.equal(reloaded.$("bodySize").value, "8");
+  });
+
+  test("a reload keeps this window's text, not another window's", async () => {
+    const mine = await loadApp({ input: "from another window", windowInput: "mine" });
+    assert.equal(mine.$("mdInput").value, "mine");
+    const emptied = await loadApp({ input: "from another window", windowInput: "" });
+    assert.equal(emptied.$("mdInput").value, "");
+    const fresh = await loadApp({ input: "saved last" });
+    assert.equal(fresh.$("mdInput").value, "saved last");
+    assert.equal(fresh.window.sessionStorage.getItem("mdformatter.input.v1"), "saved last");
+  });
+
+  test("the app is hidden only when another page frames it", async () => {
+    const { document, window } = await loadApp({ input: "x" });
+    assert.equal(document.documentElement.hasAttribute("data-framed"), false);
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const theme = require("fs").readFileSync(require("path").join(__dirname, "../theme.js"), "utf8");
+    frame.contentWindow.eval(theme);
+    assert.equal(frame.contentDocument.documentElement.hasAttribute("data-framed"), true);
+    assert.notEqual(window, frame.contentWindow);
   });
 
   test("Reset restores the defaults", async () => {

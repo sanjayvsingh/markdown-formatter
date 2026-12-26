@@ -29,6 +29,7 @@
     monoFg: "#111111", monoFgAuto: true,
     monoBg: "#f5f5f5", monoBgAuto: true
   };
+  var SIZE_FIELDS = ["headingSize", "bodySize", "monoSize"];
   var COLOR_FIELDS = ["headingFg", "headingBg", "bodyFg", "bodyBg", "monoFg", "monoBg"];
 
   var STORAGE_KEY = "mdformatter.settings.v1";
@@ -80,7 +81,16 @@
   function loadSettings() {
     var saved = {};
     try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch (e) {}
-    return Object.assign({}, DEFAULTS, saved);
+    var s = Object.assign({}, DEFAULTS, saved);
+    SIZE_FIELDS.forEach(function (name) { s[name] = clampSize(name, s[name]); });
+    return s;
+  }
+
+  // Browsers don't enforce min and max on typed numbers, so apply them here.
+  function clampSize(name, value) {
+    var n = parseInt(value, 10);
+    if (isNaN(n)) return DEFAULTS[name];
+    return Math.max(+els[name].min, Math.min(+els[name].max, n));
   }
 
   function saveSettings(s) {
@@ -126,11 +136,11 @@
   function readSettingsFromControls() {
     var s = {
       headingFont: currentFontValue(els.headingFont, els.headingFontCustom),
-      headingSize: parseInt(els.headingSize.value, 10) || DEFAULTS.headingSize,
+      headingSize: clampSize("headingSize", els.headingSize.value),
       bodyFont: currentFontValue(els.bodyFont, els.bodyFontCustom),
-      bodySize: parseInt(els.bodySize.value, 10) || DEFAULTS.bodySize,
+      bodySize: clampSize("bodySize", els.bodySize.value),
       monoFont: currentFontValue(els.monoFont, els.monoFontCustom),
-      monoSize: parseInt(els.monoSize.value, 10) || DEFAULTS.monoSize
+      monoSize: clampSize("monoSize", els.monoSize.value)
     };
     COLOR_FIELDS.forEach(function (name) {
       s[name] = els[name].value;
@@ -141,11 +151,11 @@
 
   function applySettingsToPreview(s) {
     var root = document.documentElement.style;
-    root.setProperty("--heading-font", quoteFont(s.headingFont));
+    root.setProperty("--heading-font", fontStack(s.headingFont));
     root.setProperty("--heading-size", s.headingSize + "px");
-    root.setProperty("--body-font", quoteFont(s.bodyFont));
+    root.setProperty("--body-font", fontStack(s.bodyFont));
     root.setProperty("--body-size", s.bodySize + "px");
-    root.setProperty("--mono-font", quoteFont(s.monoFont));
+    root.setProperty("--mono-font", fontStack(s.monoFont, true));
     root.setProperty("--mono-size", s.monoSize + "px");
 
     function setColorVar(cssVar, autoFlag, value) {
@@ -160,8 +170,18 @@
     setColorVar("--mono-bg", s.monoBgAuto, s.monoBg);
   }
 
-  function quoteFont(name) {
-    return /\s/.test(name) ? '"' + name + '"' : name;
+  // A CSS font-family value for a chosen font (or a typed comma-separated list),
+  // ending in a generic family for devices that don't have it. Names are quoted
+  // because ones like Source Sans 3 aren't valid CSS otherwise.
+  var GENERIC_FONT = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[a-z-]+)$/i;
+  function fontStack(value, isMono) {
+    var names = value.split(",").map(function (n) {
+      return n.replace(/["'\\]/g, "").trim();
+    }).filter(Boolean);
+    var fallback = isMono || knownFont(FONT_GROUPS.mono, names[0]) ? ["Menlo", "monospace"]
+      : knownFont(FONT_GROUPS.serif, names[0]) ? ["serif"] : ["sans-serif"];
+    fallback.forEach(function (n) { if (!knownFont(names, n)) names.push(n); });
+    return names.map(function (n) { return GENERIC_FONT.test(n) ? n : '"' + n + '"'; }).join(", ");
   }
 
   var currentSettings = loadSettings();
@@ -186,6 +206,8 @@
         p[1].style.display = (p[0].value === "__custom__") ? "inline-block" : "none";
       });
       onControlsChanged();
+      // Show the size actually in use once typing is finished.
+      SIZE_FIELDS.forEach(function (name) { els[name].value = currentSettings[name]; });
     });
   });
 
@@ -294,13 +316,19 @@
     // Skip touching the fullscreen copy's DOM while it's hidden — it's re-synced
     // in openFullscreen() instead, so this cost is only ever paid when it's visible.
     if (fullscreenModal.classList.contains("open")) previewFullscreen.innerHTML = clean;
+    // sessionStorage keeps this window's own text across a reload, even if another
+    // window has saved something since; localStorage is what a new window starts from.
+    try { sessionStorage.setItem(INPUT_KEY, els.mdInput.value); } catch (e) {}
     try { localStorage.setItem(INPUT_KEY, els.mdInput.value); } catch (e) {}
   }
   els.mdInput.addEventListener("input", scheduleRender);
 
-  var savedInput = "";
-  try { savedInput = localStorage.getItem(INPUT_KEY) || ""; } catch (e) {}
-  els.mdInput.value = savedInput;
+  var savedInput = null;
+  try { savedInput = sessionStorage.getItem(INPUT_KEY); } catch (e) {}
+  if (savedInput === null) {
+    try { savedInput = localStorage.getItem(INPUT_KEY); } catch (e) {}
+  }
+  els.mdInput.value = savedInput || "";
   renderNow();
 
   // Replaces the whole input via insertText, which keeps the change on the
@@ -448,12 +476,52 @@
   // Bakes the current font/color settings into `root` and everything under it
   // as inline styles, which is what survives pasting into an email client.
   function applyInlineStyles(root) {
+    var headingFont = fontStack(currentSettings.headingFont);
+    var bodyFont = fontStack(currentSettings.bodyFont);
+    var monoFont = fontStack(currentSettings.monoFont, true);
+
+    // Styles for looks the document's own raw HTML may have set itself, perhaps
+    // only in part (one side's border, say). Like a stylesheet would, this fills
+    // in just the properties that are missing.
+    function setDefaults(el, defaults) {
+      Object.keys(defaults).forEach(function (prop) {
+        if (!el.style[prop]) el.style[prop] = defaults[prop];
+      });
+    }
+    function sides(prefix, suffix, value) {
+      var out = {};
+      ["Top", "Right", "Bottom", "Left"].forEach(function (s) { out[prefix + s + suffix] = value; });
+      return out;
+    }
+    var CELL_DEFAULTS = Object.assign(
+      sides("border", "Width", "1px"), sides("border", "Style", "solid"), sides("border", "Color", "#ccc"),
+      { paddingTop: "6px", paddingRight: "10px", paddingBottom: "6px", paddingLeft: "10px" });
+    var QUOTE_DEFAULTS = {
+      marginTop: "0.6em", marginRight: "0px", marginBottom: "0.6em", marginLeft: "0px",
+      borderLeftWidth: "3px", borderLeftStyle: "solid", borderLeftColor: "#ccc", paddingLeft: "1em"
+    };
+
+    // Tables and quotes, matching styles.css. The header shade is translucent so
+    // it stays readable where the destination uses light text on a dark page.
+    function applyStructure(el, tag, hasOwnBg) {
+      if (tag === "TABLE") {
+        // Side margins are left alone so align="center" still works.
+        setDefaults(el, { borderCollapse: "collapse", marginTop: "1em", marginBottom: "1em" });
+      } else if (tag === "TD" || tag === "TH") {
+        setDefaults(el, CELL_DEFAULTS);
+        el.style.overflowWrap = "anywhere";
+        if (tag === "TH" && !hasOwnBg) el.style.backgroundColor = "rgba(127, 127, 127, 0.1)";
+      } else if (tag === "BLOCKQUOTE") {
+        setDefaults(el, QUOTE_DEFAULTS);
+      }
+    }
+
     function applyInline(el) {
       var tag = el.tagName;
       if (/^H[1-6]$/.test(tag)) {
         var level = parseInt(tag.substring(1), 10);
         var ratios = [1, 1, .83, .70, .60, .53, .48];
-        el.style.fontFamily = currentSettings.headingFont;
+        el.style.fontFamily = headingFont;
         el.style.fontSize = Math.round(currentSettings.headingSize * ratios[level]) + "px";
         el.style.fontWeight = "700";
         el.style.lineHeight = "1.25";
@@ -461,12 +529,14 @@
         if (!currentSettings.headingFgAuto) el.style.color = currentSettings.headingFg;
         if (!currentSettings.headingBgAuto) el.style.backgroundColor = currentSettings.headingBg;
       } else if (tag === "CODE" || tag === "PRE") {
-        el.style.fontFamily = currentSettings.monoFont;
+        el.style.fontFamily = monoFont;
         el.style.fontSize = currentSettings.monoSize + "px";
-        el.style.border = "1px solid #d0d0d0";
         if (!currentSettings.monoFgAuto) el.style.color = currentSettings.monoFg;
-        if (!currentSettings.monoBgAuto) el.style.backgroundColor = currentSettings.monoBg;
-        if (tag === "CODE" && el.parentElement && el.parentElement.tagName !== "PRE") {
+        // Code inside a PRE sits in the block's own box, so it gets none itself.
+        var boxed = tag === "PRE" || !el.closest("pre");
+        if (boxed) el.style.border = "1px solid #d0d0d0";
+        if (boxed && !currentSettings.monoBgAuto) el.style.backgroundColor = currentSettings.monoBg;
+        if (boxed && tag === "CODE") {
           el.style.padding = "0.15em 0.35em";
           el.style.borderRadius = "3px";
         }
@@ -476,19 +546,20 @@
           el.style.overflowX = "auto";
           el.style.tabSize = "4";
         }
-      } else if (!el.closest("h1, h2, h3, h4, h5, h6")) {
-        // Bold, links and so on inside a heading are skipped: they inherit its styles.
-        el.style.fontFamily = currentSettings.bodyFont;
+      } else if (!el.closest("h1, h2, h3, h4, h5, h6, pre, code")) {
+        // Bold, links and so on inside a heading or code are skipped: they inherit its styles.
+        var hasOwnBg = !!el.style.backgroundColor || el.hasAttribute("bgcolor");
+        el.style.fontFamily = bodyFont;
         if (!/^(SUP|SUB|SMALL)$/.test(tag)) el.style.fontSize = currentSettings.bodySize + "px";
         if (!currentSettings.bodyFgAuto) el.style.color = currentSettings.bodyFg;
         if (!currentSettings.bodyBgAuto) el.style.backgroundColor = currentSettings.bodyBg;
-        if (tag === "TD" || tag === "TH") el.style.overflowWrap = "anywhere";
+        applyStructure(el, tag, hasOwnBg);
       }
       Array.prototype.forEach.call(el.children, applyInline);
     }
     Array.prototype.forEach.call(root.children, applyInline);
 
-    root.style.fontFamily = currentSettings.bodyFont;
+    root.style.fontFamily = bodyFont;
     root.style.fontSize = currentSettings.bodySize + "px";
     root.style.lineHeight = "1.55";
     if (!currentSettings.bodyFgAuto) root.style.color = currentSettings.bodyFg;
@@ -544,7 +615,7 @@
     }
   }
   document.getElementById("btnCopyRich").addEventListener("click", function () {
-    copyRich(buildStandaloneHtml().bodyHtml, els.preview.textContent, "Copied rich text ✓");
+    copyRich(buildStandaloneHtml().bodyHtml, els.preview.innerText, "Copied rich text ✓");
   });
 
   function fallbackCopyRich(html, okMsg, onDone) {
@@ -829,21 +900,25 @@
     // Split into blocks at blank lines (blank lines inside fenced code don't
     // count), so each block's indentation can be judged on its own: terminal
     // output often mixes unindented lines (prompts, bullets) with indented ones.
-    var blocks = [], cur = null, inFence = fenceTracker();
+    var blocks = [], cur = null, inFence = fenceTracker(), isCode = [];
     lines.forEach(function (l, i) {
-      if (!inFence(l) && !l) { cur = null; return; }
+      isCode[i] = inFence(l);
+      if (!isCode[i] && !l) { cur = null; return; }
       if (!cur) blocks.push(cur = []);
       cur.push(i);
     });
 
     // Remove each block's shared indentation, except where a block continues a
-    // list item above it (indented to that item's text, as a second paragraph
-    // would be): it keeps its place under the item, moving only as far as the
+    // list item above it (indented to the text of any item still open there, as a
+    // second paragraph would be): it keeps its place, moving only as far as the
     // item did. In the first block the first line is left out of the minimum,
     // because a selection often starts after the terminal's indent, unless it is
     // a list item and the rest is indented to its text: that's a nested list.
     var LIST_ITEM = /^ *([-*+]|\d+[.)]) +/;
-    var listCol = -1, shift = 0;
+    var openCols = [], shift = 0; // openCols: text columns of the open items, outermost first
+    function closeItems(indent) {
+      while (openCols.length && openCols[openCols.length - 1] > indent) openCols.pop();
+    }
     blocks.forEach(function (block, b) {
       var indents = block.map(function (i) { return origIndent[i]; });
       var indent = Math.min.apply(null, indents);
@@ -852,16 +927,15 @@
         var restIndent = Math.min.apply(null, indents.slice(1));
         if (!firstItem || restIndent < firstItem[0].length) indent = restIndent;
       }
-      var continuesList = listCol >= 0 && indent >= listCol;
-      if (!continuesList) shift = indent;
+      closeItems(indent);
+      if (!openCols.length) shift = indent;
 
-      var col = -1;
       block.forEach(function (i) {
-        var m = lines[i].match(LIST_ITEM);
-        if (m) col = Math.max(col, m[0].length);
+        var m = !isCode[i] && lines[i].match(LIST_ITEM);
+        if (!m) return;
+        closeItems(origIndent[i]);
+        openCols.push(m[0].length);
       });
-      if (col >= 0) listCol = col;
-      else if (!continuesList) listCol = -1;
 
       if (shift > 0) block.forEach(function (i) { lines[i] = lines[i].slice(Math.min(shift, origIndent[i])); });
     });
@@ -911,12 +985,7 @@
   });
 
   document.getElementById("btnCopySource").addEventListener("click", function () {
-    var built = buildStandaloneHtml();
-    navigator.clipboard.writeText(built.fullHtml).then(function () {
-      flashStatus("Copied HTML source ✓");
-    }, function () {
-      flashStatus("Copy failed");
-    });
+    copyPlain(buildStandaloneHtml().fullHtml, "Copied HTML source ✓");
   });
 
   // Text size in the fullscreen preview, for screen sharing. Deliberately not

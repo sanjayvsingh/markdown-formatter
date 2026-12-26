@@ -19,7 +19,7 @@ No backend required. It's a static page — paste Markdown, get styled HTML, cop
 - Draggable divider to resize the input/preview split
 - Fullscreen preview modal
 - Dark mode: Settings → Theme offers System (follows your system's light/dark setting; the default), Light or Dark, remembered in this browser. Copied, downloaded and printed output always uses your chosen colors, never the dark theme.
-- All settings and your last input persist in the browser (`localStorage`) — nothing is sent anywhere
+- All settings and your last input persist in the browser (`localStorage`) — nothing is sent anywhere. Each open window keeps its own text across a reload; a new window starts from the text saved last
 - Copy as rich text, copy as unformatted text, or copy the raw HTML source
 - Download buttons (icons in the header): a Word `.docx` file or a standalone `.html` file. The Word file is built in the browser and keeps your fonts, sizes and colors; headings and lists become real Word headings and lists, and links stay clickable. Images are not embedded (their alt text is kept).
 - Three ways to load Markdown besides typing: the **Paste** icon replaces the input with the clipboard, the **Open** icon picks a `.md` file from your computer, or drag a file onto the input pane. Files are read in the browser and never uploaded. Ctrl+Z undoes a paste or load.
@@ -47,7 +47,7 @@ python serve.py [port]   # defaults to 8000, binds 127.0.0.1
 
 `serve.py` uses only the Python standard library, so it runs with no extra dependencies, and attaches security headers (CSP, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`) to every response. If you're fronting this with your own server (nginx, Apache, Flask, etc.) instead, port the `HEADERS` dict at the top of `serve.py` into that config. For Apache that's already done: upload the included `.htaccess` next to `index.html` (upload the file itself rather than pasting its contents, since a wrapped line breaks it).
 
-It also runs on GitHub Pages as is (`.nojekyll` makes Pages serve the files untouched). Pages can't send custom headers, so there the CSP and referrer policy come from `<meta>` tags in `index.html`, and nothing stops another site from framing the page.
+It also runs on GitHub Pages as is (`.nojekyll` makes Pages serve the files untouched). Pages can't send custom headers, so there the CSP and referrer policy come from `<meta>` tags in `index.html`, and `theme.js` hides the app if another site puts it in a frame.
 
 The Clipboard API that "Copy Rich Text" and **Paste** depend on requires a secure context — serve over HTTPS (or `localhost`) for them to work.
 
@@ -124,4 +124,4 @@ The Word, HTML, settings, fullscreen, paste, open and clean-up icons are from [F
 
 - All rendered Markdown is passed through [DOMPurify](https://github.com/cure53/DOMPurify) before touching the DOM.
 - Links with `target="_blank"` (from raw HTML in pasted Markdown) automatically get `rel="noopener noreferrer"` forced onto them.
-- No login, no server-side state, no database — the only persistence is `localStorage` in your own browser.
+- No login, no server-side state, no database — the only persistence is `localStorage` and `sessionStorage` in your own browser.

@@ -73,7 +73,10 @@ html, body {
   background: var(--ui-bg); color: var(--ui-text);
   font-family: -apple-system, Segoe UI, Arial, sans-serif;
 }
-body { display: flex; flex-direction: column; height: 100vh; gap: 16px; padding: 16px 20px; }
+body { display: flex; flex-direction: column; height: 100vh; height: 100dvh; gap: 16px; padding: 16px 20px; }
+/* Set by theme.js when another page has put this one in a frame */
+:root[data-framed] body > * { display: none !important; }
+:root[data-framed] body::before { content: "This app doesn't run inside another page. Open it in its own tab."; }
 
 header {
   width: 100%; max-width: var(--shell-max-width); margin: 0 auto;
@@ -109,6 +112,8 @@ button {
   background: var(--ui-input); cursor: pointer; color: var(--ui-text);
 }
 button:hover { background: var(--ui-hover); }
+.copy-actions { display: contents; }
+.copy-label { display: none; }
 #copyStatus { font-size: 12px; color: var(--success); align-self: center; min-width: 90px; }
 
 main {
@@ -215,12 +220,6 @@ footer {
 footer a { color: var(--ui-muted); white-space: nowrap; }
 footer a:hover { color: var(--accent); }
 
-@media (max-width: 800px) {
-  main { flex-direction: column; }
-  .resizer { display: none; }
-  .pane { flex: 1 1 auto !important; }
-}
-
 /* Settings modal */
 .modal-overlay {
   display: none; position: fixed; inset: 0; background: rgba(0,0,0,.42);
@@ -230,13 +229,15 @@ footer a:hover { color: var(--accent); }
 .modal-panel {
   background: var(--ui-panel); border-radius: 12px; width: 100%; max-width: 380px;
   box-shadow: 0 10px 30px rgba(0,0,0,.25); overflow: hidden;
+  display: flex; flex-direction: column; max-height: 100%;
 }
+.modal-panel-header, .modal-panel-footer { flex-shrink: 0; }
 .modal-panel-header {
   display: flex; align-items: center; justify-content: space-between;
   padding: 14px 18px; border-bottom: 1px solid var(--ui-border);
 }
 .modal-panel-header h2 { font-size: 14px; margin: 0; font-weight: 600; }
-.modal-panel-body { padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+.modal-panel-body { min-height: 0; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
 .modal-panel-body .ctrl-group { gap: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--ui-border); }
 .modal-panel-body .ctrl-group:last-child { border-bottom: none; padding-bottom: 0; }
 .modal-panel-body .ctrl-row { flex-wrap: wrap; }
@@ -252,7 +253,7 @@ footer a:hover { color: var(--accent); }
 .auto-check { display: flex; align-items: center; gap: 3px; font-size: 11px; cursor: pointer; user-select: none; }
 .auto-check input { margin: 0; }
 
-.fullscreen-panel { max-width: min(1100px, 94vw); display: flex; flex-direction: column; max-height: 92vh; }
+.fullscreen-panel { max-width: min(1100px, 94vw); display: flex; flex-direction: column; max-height: min(92vh, 100%); }
 .fullscreen-body { flex: 1; overflow: auto; padding: 32px 40px; }
 .fullscreen-panel:has(.preview-content table) { max-width: min(1600px, 96vw); }
 .fullscreen-body .preview-content > :not(table) { max-width: 800px; margin-left: auto; margin-right: auto; }
@@ -319,6 +320,45 @@ footer a:hover { color: var(--accent); }
 /* Touch screens have no hover, so keep it showing there */
 @media (hover: none) {
   .input-copy-btn { display: inline-flex; }
+}
+
+/* Small screens: stack the panes and give them nearly all the height */
+@media screen and (max-width: 800px) {
+  body { gap: 8px; padding: 8px; }
+  footer { display: none; }
+
+  header { padding: 8px 12px; gap: 8px; align-items: center; }
+  header h1 { margin: 0 auto 0 0; }
+  .actions { display: contents; }
+  .copy-actions { display: flex; align-items: center; gap: 6px; }
+  .copy-actions button { flex: 1 1 auto; padding: 7px 8px; font-size: 12px; white-space: nowrap; }
+  .copy-word { display: none; }
+  .copy-label { display: inline; font-size: 12px; color: var(--ui-muted); }
+  /* Messages float over the page rather than holding space open in the header */
+  #copyStatus {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 200;
+    width: max-content; min-width: 0; max-width: 90vw; padding: 8px 14px; font-size: 13px;
+    background: var(--ui-panel); border: 1px solid var(--ui-border); border-radius: 8px;
+    box-shadow: 0 4px 14px rgba(0,0,0,.25);
+  }
+  #copyStatus:empty { display: none; }
+
+  /* Share the height evenly whatever each pane holds; on a short screen the page scrolls. */
+  main { flex-direction: column; gap: 8px; min-height: 408px; }
+  .pane { flex: 1 1 0 !important; min-height: 200px; }
+  .resizer { display: none; }
+  #previewWrap { padding: 14px 16px; }
+
+  /* Edge to edge. Sized from the overlay, not vh, which on phones includes the
+     space behind the address bar and pushed the top of the panel off screen. */
+  #fullscreenModal { padding: 0; }
+  #fullscreenModal .fullscreen-panel { max-width: none; height: 100%; max-height: none; border-radius: 0; }
+  #fullscreenModal .modal-panel-header { padding: 8px 14px; }
+  .fullscreen-body { padding: 16px 18px; }
+}
+/* Phones held upright: title and icons on one line, copy buttons on the next */
+@media screen and (max-width: 640px) {
+  .copy-actions { order: 1; flex-basis: 100%; }
 }
 
 /* Printing: only the rendered preview, flowing across pages instead of scrolling in its pane */
