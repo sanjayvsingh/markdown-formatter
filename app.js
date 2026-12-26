@@ -7,6 +7,9 @@
     if (node.tagName === "A" && node.hasAttribute("target")) {
       node.setAttribute("rel", "noopener noreferrer");
     }
+    // Raw HTML could otherwise float over the app's own controls. The paint
+    // containment in styles.css backs this up, and covers class names too.
+    if (node.style && node.style.position) node.style.removeProperty("position");
   });
 
   var FONT_GROUPS = {
@@ -473,9 +476,10 @@
           el.style.overflowX = "auto";
           el.style.tabSize = "4";
         }
-      } else {
+      } else if (!el.closest("h1, h2, h3, h4, h5, h6")) {
+        // Bold, links and so on inside a heading are skipped: they inherit its styles.
         el.style.fontFamily = currentSettings.bodyFont;
-        el.style.fontSize = currentSettings.bodySize + "px";
+        if (!/^(SUP|SUB|SMALL)$/.test(tag)) el.style.fontSize = currentSettings.bodySize + "px";
         if (!currentSettings.bodyFgAuto) el.style.color = currentSettings.bodyFg;
         if (!currentSettings.bodyBgAuto) el.style.backgroundColor = currentSettings.bodyBg;
         if (tag === "TD" || tag === "TH") el.style.overflowWrap = "anywhere";
@@ -747,7 +751,26 @@
 
   // ---- Clean up Markdown pasted from a terminal ----
   var BLOCK_START = /^\s*(#|>|\||[-*+]\s|\d+[.)]\s|```|~~~|<|-{3,}\s*$|={3,}\s*$|\*{3,}\s*$|_{3,}\s*$)/;
-  var FENCE = /^\s*(```|~~~)/;
+
+  // Returns a function that, fed lines in order, says whether each one belongs to
+  // a fenced code block (its fence lines included). A fence is closed only by a
+  // bare one of the same character and at least the same length, so a block can
+  // show other fences as its content.
+  function fenceTracker() {
+    var open = null;
+    return function (l) {
+      var m = l.match(/^\s*(`{3,}|~{3,})(.*)$/);
+      if (open) {
+        if (m && m[1][0] === open[0] && m[1].length >= open.length && !m[2].trim()) open = null;
+        return true;
+      }
+      // Backticks after the opening ones make it inline code, not a fence.
+      if (!m || (m[1][0] === "`" && m[2].indexOf("`") !== -1)) return false;
+      open = m[1];
+      return true;
+    };
+  }
+
   // Lines that end a paragraph, so nothing may be joined onto them: headings,
   // rules and setext underlines, table rows, and explicit backslash breaks.
   var NO_CONTINUE = /^\s*(#|\||-{3,}\s*$|={3,}\s*$|\*{3,}\s*$|_{3,}\s*$)|\\$/;
@@ -772,11 +795,11 @@
   }
 
   function fenceBarCharts(lines) {
-    var out = [], fenced = false;
+    var out = [], inFence = fenceTracker();
     for (var i = 0; i < lines.length; i++) {
-      if (FENCE.test(lines[i])) fenced = !fenced;
+      if (inFence(lines[i])) { out.push(lines[i]); continue; }
       var end = i;
-      while (!fenced && end < lines.length && isBarChartLine(lines[end])) end++;
+      while (end < lines.length && isBarChartLine(lines[end])) end++;
       if (end - i < 2) { out.push(lines[i]); continue; }
 
       var chart = lines.slice(i, end);
@@ -806,10 +829,9 @@
     // Split into blocks at blank lines (blank lines inside fenced code don't
     // count), so each block's indentation can be judged on its own: terminal
     // output often mixes unindented lines (prompts, bullets) with indented ones.
-    var blocks = [], cur = null, fenced = false;
+    var blocks = [], cur = null, inFence = fenceTracker();
     lines.forEach(function (l, i) {
-      if (FENCE.test(l)) fenced = !fenced;
-      if (!l && !fenced) { cur = null; return; }
+      if (!inFence(l) && !l) { cur = null; return; }
       if (!cur) blocks.push(cur = []);
       cur.push(i);
     });
@@ -818,12 +840,18 @@
     // list item above it (indented to that item's text, as a second paragraph
     // would be): it keeps its place under the item, moving only as far as the
     // item did. In the first block the first line is left out of the minimum,
-    // because a selection often starts after the terminal's indent.
+    // because a selection often starts after the terminal's indent, unless it is
+    // a list item and the rest is indented to its text: that's a nested list.
     var LIST_ITEM = /^ *([-*+]|\d+[.)]) +/;
     var listCol = -1, shift = 0;
     blocks.forEach(function (block, b) {
-      var measured = b === 0 && block.length > 1 ? block.slice(1) : block;
-      var indent = Math.min.apply(null, measured.map(function (i) { return origIndent[i]; }));
+      var indents = block.map(function (i) { return origIndent[i]; });
+      var indent = Math.min.apply(null, indents);
+      if (b === 0 && block.length > 1) {
+        var firstItem = lines[block[0]].match(LIST_ITEM);
+        var restIndent = Math.min.apply(null, indents.slice(1));
+        if (!firstItem || restIndent < firstItem[0].length) indent = restIndent;
+      }
       var continuesList = listCol >= 0 && indent >= listCol;
       if (!continuesList) shift = indent;
 
@@ -845,19 +873,18 @@
     // never changes the rendering, since Markdown reads a lone newline inside
     // a paragraph as a space. Fenced code is left alone — joining there could
     // merge genuinely separate lines of code.
-    var inFence = false, width = 0;
+    var width = 0;
+    inFence = fenceTracker();
     lines.forEach(function (l) {
-      if (FENCE.test(l)) { inFence = !inFence; return; }
-      if (!inFence) width = Math.max(width, l.length);
+      if (!inFence(l)) width = Math.max(width, l.length);
     });
     var terminalWidth = width >= 40 && width <= 250;
 
     var out = [];
-    inFence = false;
+    inFence = fenceTracker();
     var prevLen = -1; // physical length of the previous prose line, or -1 if it can't be continued
     lines.forEach(function (l, i) {
-      if (FENCE.test(l)) { inFence = !inFence; out.push(l); prevLen = -1; return; }
-      if (inFence || !l) { out.push(l); prevLen = -1; return; }
+      if (inFence(l) || !l) { out.push(l); prevLen = -1; return; }
       l = collapseSpaces(l);
       var body = l.trim();
       var firstWord = body.split(/\s+/)[0];

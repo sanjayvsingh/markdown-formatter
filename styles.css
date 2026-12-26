@@ -145,6 +145,8 @@ main {
   font-family: Consolas, Menlo, monospace; font-size: 13.5px; line-height: 1.5;
   background: var(--content-bg); color: var(--ui-text);
 }
+/* Paint containment keeps raw HTML in a document from drawing outside the preview. */
+#previewWrap, .fullscreen-body { contain: paint; }
 #previewWrap { flex: 1; overflow: auto; background: var(--content-bg); padding: 24px 32px; }
 
 /* Rendered content styles, driven by CSS variables.
@@ -326,7 +328,7 @@ footer a:hover { color: var(--accent); }
   body { display: block; padding: 0; }
   main { display: block; max-width: none; }
   .pane { display: block; border: none; border-radius: 0; box-shadow: none; overflow: visible; }
-  #previewWrap { overflow: visible; padding: 0; }
+  #previewWrap { overflow: visible; padding: 0; contain: none; }
   .preview-content > :not(table) { max-width: none; }
   /* Nothing can scroll on paper, so wrap long code lines rather than clipping them. */
   .preview-content pre { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -34,6 +34,15 @@ describe("rendering", () => {
     assert.equal($("preview").querySelector("a").getAttribute("rel"), "noopener noreferrer");
   });
 
+  test("raw HTML can't position itself over the app", async () => {
+    const { $ } = await loadApp({
+      input: '<a href="https://example.com" style="position:fixed !important;inset:0;color:red">x</a>'
+    });
+    const a = $("preview").querySelector("a");
+    assert.equal(a.style.position, "");
+    assert.equal(a.style.color, "red");
+  });
+
   test("re-renders after typing", async () => {
     const { $, window } = await loadApp({ input: "" });
     $("mdInput").value = "## Typed";
@@ -67,6 +76,20 @@ describe("copying", () => {
     await tick();
     assert.doesNotMatch(clipboard.html, /[^-]color:/);
     assert.doesNotMatch(clipboard.html, /background-color:/);
+  });
+
+  test("bold and linked words in a heading keep the heading's font and size", async () => {
+    const { $, clipboard, document } = await loadApp({
+      input: "# Hi **bold** [l](https://example.com) `code`\n\nBody **b** x<sup>2</sup>", settings: CUSTOM
+    });
+    $("btnCopyRich").click();
+    await tick();
+    const out = document.createElement("div");
+    out.innerHTML = clipboard.html;
+    for (const sel of ["h1 strong", "h1 a"]) assert.equal(out.querySelector(sel).getAttribute("style"), null);
+    assert.equal(out.querySelector("h1 code").style.fontSize, "13px");
+    assert.equal(out.querySelector("p strong").style.fontSize, "18px");
+    assert.equal(out.querySelector("sup").style.fontSize, "");
   });
 
   test("Copy Unformatted copies text without Markdown syntax", async () => {
@@ -277,6 +300,18 @@ describe("Clean up", () => {
     assert.equal(await cleanUp("  - item\n\n    more about it"), "- item\n\n  more about it");
   });
 
+  test("keeps the nesting of a list that starts the document", async () => {
+    for (const md of ["- parent\n  - child one\n  - child two", "1. Step\n   - a\n   - b"]) {
+      assert.equal(await cleanUp(md), md);
+      assert.equal(await cleanUp(md.replace(/^/gm, "  ")), md);
+    }
+  });
+
+  test("still removes the terminal's indent when the first line was copied without it", async () => {
+    assert.equal(await cleanUp("Intro:\n  - one\n  - two"), "Intro:\n- one\n- two");
+    assert.equal(await cleanUp("1. one\n  2. two\n  3. three"), "1. one\n2. two\n3. three");
+  });
+
   test("trims blank lines and whitespace from the start and end", async () => {
     assert.equal(await cleanUp("\n\n  \nText here.\n\n  \n"), "Text here.");
   });
@@ -309,6 +344,19 @@ describe("Clean up", () => {
       "Intro text that is long enough to set a width for the wrapping logic here.\n\n" +
       "```\nconst a = 1;\nconst b = 2;\n```";
     assert.equal(await cleanUp(md), md);
+  });
+
+  test("leaves fenced code that contains other fences alone", async () => {
+    for (const md of [
+      "````\n```js\nfoo(a,    b);\n  bar();\n```\n\nx    y\n````",
+      "~~~\n```\na    b\n  c\n~~~",
+      "```\n```js\na    b\n```"
+    ]) assert.equal(await cleanUp(md), md);
+  });
+
+  test("still tidies text after a fenced block or a line of inline code", async () => {
+    assert.equal(await cleanUp("````\n```\n````\n\na    b"), "````\n```\n````\n\na b");
+    assert.equal(await cleanUp("```x```\n\na    b"), "```x```\n\na b");
   });
 });
 
