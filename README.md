@@ -1,5 +1,7 @@
 # Markdown Formatter
 
+**Use it now: [sanjayvsingh.github.io/markdown-formatter](https://sanjayvsingh.github.io/markdown-formatter/)**
+
 A single-page tool that renders pasted Markdown (or plain text) to styled HTML, with independent font, size, and color controls for headings, body text, and code — built to replace clunky online converters whose font choices get in the way.
 
 Two use cases drove the design:
@@ -44,6 +46,8 @@ python serve.py [port]   # defaults to 8000, binds 127.0.0.1
 ```
 
 `serve.py` uses only the Python standard library, so it runs with no extra dependencies, and attaches security headers (CSP, `X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `Strict-Transport-Security`) to every response. If you're fronting this with your own server (nginx, Apache, Flask, etc.) instead, port the `HEADERS` dict at the top of `serve.py` into that config. For Apache that's already done: upload the included `.htaccess` next to `index.html` (upload the file itself rather than pasting its contents, since a wrapped line breaks it).
+
+It also runs on GitHub Pages as is (`.nojekyll` makes Pages serve the files untouched). Pages can't send custom headers, so there the CSP and referrer policy come from `<meta>` tags in `index.html`, and nothing stops another site from framing the page.
 
 The Clipboard API that "Copy Rich Text" and **Paste** depend on requires a secure context — serve over HTTPS (or `localhost`) for them to work.
 
@@ -106,6 +110,7 @@ docx.js           — builds the Word download in the browser (no dependencies)
 manifest.json     — makes the page installable as an app that opens .md files
 icon-192.png, icon-512.png — app icons
 serve.py          — static file server with security headers
+.nojekyll         — tells GitHub Pages to serve the files as they are
 .htaccess         — the same security headers for Apache hosting (the PHP handler block at the top is cPanel's; drop it on other hosts)
 test/             — automated tests (not needed to run the app)
 package.json      — test runner setup (not needed to run the app)
